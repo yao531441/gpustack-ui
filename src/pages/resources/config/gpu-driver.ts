@@ -9,7 +9,8 @@ export const GPUDriverMap = {
   ILUVATAR: 'corex',
   CAMBRICON: 'neuware',
   METAX: 'maca',
-  THEAD: 'hggc'
+  THEAD: 'hggc',
+  INTEL: 'oneapi'
 };
 
 export const ManufacturerMap = {
@@ -21,7 +22,8 @@ export const ManufacturerMap = {
   [GPUDriverMap.ILUVATAR]: 'vendor.iluvatar',
   [GPUDriverMap.CAMBRICON]: 'vendor.cambricon',
   [GPUDriverMap.METAX]: 'vendor.metax',
-  [GPUDriverMap.THEAD]: 'vendor.thead'
+  [GPUDriverMap.THEAD]: 'vendor.thead',
+  [GPUDriverMap.INTEL]: 'vendor.intel'
 };
 
 export const manfacturerValueMap = {
@@ -33,7 +35,8 @@ export const manfacturerValueMap = {
   ILUVATAR: 'iluvatar',
   CAMBRICON: 'cambricon',
   METAX: 'metax',
-  THEAD: 'thead'
+  THEAD: 'thead',
+  INTEL: 'intel'
 };
 
 // A GPU device reports its manufacturer in `status.gpu_devices[].vendor` using
@@ -49,7 +52,8 @@ export const VendorDriverKeyMap: Record<string, string> = {
   [manfacturerValueMap.ILUVATAR]: GPUDriverMap.ILUVATAR,
   [manfacturerValueMap.CAMBRICON]: GPUDriverMap.CAMBRICON,
   [manfacturerValueMap.METAX]: GPUDriverMap.METAX,
-  [manfacturerValueMap.THEAD]: GPUDriverMap.THEAD
+  [manfacturerValueMap.THEAD]: GPUDriverMap.THEAD,
+  [manfacturerValueMap.INTEL]: GPUDriverMap.INTEL
 };
 
 export const getDriverKeysByVendors = (vendors: (string | undefined)[]) => {
@@ -172,6 +176,17 @@ export const GPUsConfigs: Record<
       label: 'vendor.thead',
       locale: true
     }
+  },
+  [GPUDriverMap.INTEL]: {
+    label: 'Intel',
+    value: GPUDriverMap.INTEL,
+    runtime: 'intel',
+    driver: 'xpu-smi discovery',
+    gpuVendor: 'intel',
+    locales: {
+      label: 'vendor.intel',
+      locale: true
+    }
   }
 };
 
@@ -198,9 +213,25 @@ const generateHygonDockerEnvCommand = (config: {
   return `${config.driver} >/dev/null 2>&1 && echo "${config.label} driver OK" || (echo "${config.label} driver issue"; exit 1)`;
 };
 
+// available for Intel: host user-space xpu-smi is optional because the worker
+// image bundles Level Zero; verify the i915/xe DRM device nodes instead.
+const generateIntelDockerEnvCommand = (config: {
+  label: string;
+  value: string;
+  runtime: string;
+  driver: string;
+}) => {
+  return `ls /dev/dri/renderD* /dev/dri/card* >/dev/null 2>&1 && echo "${config.label} driver OK" || (echo "${config.label} driver issue"; exit 1)`;
+};
+
 // available for Kubernetes
 export const generateKubernetesEnvCommand = (gpu: string) => {
   const config = GPUsConfigs[gpu] || {};
+  if (gpu === GPUDriverMap.INTEL) {
+    // Intel has no container runtime hook, hence no RuntimeClass to look for:
+    // the worker and its model pods run privileged and see the host's /dev/dri.
+    return `kubectl get nodes -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -q "True" && echo "${config.label} Kubernetes cluster OK (no RuntimeClass required)" || (echo "${config.label} cluster has no ready nodes"; exit 1)`;
+  }
   return `kubectl get runtimeclass ${config.runtime} > /dev/null 2>&1  && echo "${config.label} runtimeclass registered" || (echo "${config.label} runtimeclass issue"; exit 1)`;
 };
 
@@ -231,6 +262,9 @@ export const dockerEnvCommandMap = {
   ),
   [GPUDriverMap.THEAD]: generateHygonDockerEnvCommand(
     GPUsConfigs[GPUDriverMap.THEAD]
+  ),
+  [GPUDriverMap.INTEL]: generateIntelDockerEnvCommand(
+    GPUsConfigs[GPUDriverMap.INTEL]
   )
 };
 
@@ -456,6 +490,20 @@ const registerCambriconWorker = (params: AddWorkerCommandParams) => {
       ${setWorkerIPArg(params)}`;
 };
 
+const registerIntelWorker = (params: AddWorkerCommandParams) => {
+  const commonArgs = setNormalArgs({
+    ...params,
+    extraEnv: {
+      GPUSTACK_RUNTIME_DOCKER_RESOURCE_INJECTION_POLICY: 'CDI'
+    }
+  });
+  const imageArgs = setImageArgs(params);
+  return `${commonArgs}
+      --volume /var/run/cdi:/var/run/cdi \\
+      ${imageArgs}
+      ${setWorkerIPArg(params)}`;
+};
+
 export const registerAddWokerCommandMap = {
   [GPUDriverMap.NVIDIA]: registerWorker,
   [GPUDriverMap.AMD]: registerAMDWorker,
@@ -465,7 +513,8 @@ export const registerAddWokerCommandMap = {
   [GPUDriverMap.CAMBRICON]: registerCambriconWorker,
   [GPUDriverMap.METAX]: registerMetaXWorker,
   [GPUDriverMap.MOORE_THREADS]: registerWorker,
-  [GPUDriverMap.THEAD]: registerTHeadWorker
+  [GPUDriverMap.THEAD]: registerTHeadWorker,
+  [GPUDriverMap.INTEL]: registerIntelWorker
 };
 
 export const AddWorkerDockerNotes: Record<string, string[]> = {
@@ -483,5 +532,6 @@ export const AddWorkerDockerNotes: Record<string, string[]> = {
   [GPUDriverMap.ILUVATAR]: ['clusters.addworker.corexNotes'],
   [GPUDriverMap.CAMBRICON]: ['clusters.addworker.cambriconNotes'],
   [GPUDriverMap.METAX]: ['clusters.addworker.metaxNotes'],
-  [GPUDriverMap.THEAD]: ['clusters.addworker.theadNotes-02']
+  [GPUDriverMap.THEAD]: ['clusters.addworker.theadNotes-02'],
+  [GPUDriverMap.INTEL]: ['clusters.addworker.intelNotes']
 };
